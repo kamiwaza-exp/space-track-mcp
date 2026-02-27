@@ -672,6 +672,190 @@ def spacetrack_project_positions(
 
 
 @mcp.tool()
+def orbit_propagate_monte_carlo_proximity(
+    norad_cat_ids: list[int] | list[str],
+    duration_seconds: float | None = None,
+    end_time: str | None = None,
+    step_seconds: float = 1200.0,
+    samples: int = 200,
+    uncertainty: dict[str, Any] | None = None,
+) -> str:
+    """
+    Run Monte Carlo propagation for multiple satellites and compute pairwise distances.
+
+    Inputs:
+      - norad_cat_ids: list of NORAD catalog IDs (>= 2).
+      - duration_seconds or end_time: horizon (defaults to 6h if both omitted).
+      - step_seconds: timestep (default 20 minutes).
+      - samples: Monte Carlo samples (subject to global MC caps).
+      - uncertainty: optional MC uncertainty model (same shape as orbit_propagate_monte_carlo).
+
+    Output:
+      {
+        "satellites": [Monte Carlo summary per satellite],
+        "pairs": [
+          {
+            "pair": [norad_i, norad_j],
+            "distance_summary": [
+              {
+                "time": ISO8601,
+                "mean_distance_km": ...,
+                "p50_distance_km": ...,
+                "p90_distance_km": ...,
+                "p95_distance_km": ...,
+                "p99_distance_km": ...
+              },
+              ...
+            ]
+          },
+          ...
+        ],
+        "warnings": [...],
+      }
+    """
+    settings = _get_settings()
+    client = _get_client()
+
+    # Normalize NORAD IDs to ints
+    ids = [int(x) for x in norad_cat_ids]
+    if len(ids) < 2:
+        return json.dumps({"error": "norad_cat_ids must contain at least two NORAD catalog IDs"})
+
+    # Default horizon: 6h at 20m steps, matching spacetrack_project_positions
+    if duration_seconds is None and end_time is None:
+        duration_seconds = 6 * 3600.0
+
+    # Fetch TLE text for all satellites
+    try:
+        _, _, body, _ = client.query(
+            controller="basicspacedata",
+            class_name="gp",
+            predicates={"norad_cat_id": ids, "decay_date": "null-val", "epoch": ">now-10"},
+            format="tle",
+            stream=False,
+        )
+    except SpaceTrackAuthError as e:
+        return json.dumps({"error": "Authentication failed", "detail": str(e)})
+    except SpaceTrackRateLimitError as e:
+        return json.dumps({"error": str(e), "retry_after_seconds": getattr(e, "retry_after_seconds", 0)})
+
+    blocks = parse_tle_blocks(body)
+    satellites_in: list[dict[str, Any]] = []
+    for line0, line1, line2 in blocks:
+        norad = int(line1[2:7]) if len(line1) >= 7 else 0
+        if norad in ids:
+            satellites_in.append(
+                {
+                    "object_name": line0[:24].strip() if line0 else f"NORAD {norad}",
+                    "norad_cat_id": norad,
+                    "tle_line1": line1,
+                    "tle_line2": line2,
+                }
+            )
+    if len(satellites_in) < 2:
+        return json.dumps(
+            {"error": "No TLE data returned from Space-Track for at least two of the requested NORAD IDs"}
+        )
+
+    end_dt = datetime.fromisoformat(end_time.replace("Z", "+00:00")) if end_time else None
+
+    # Use only TEME (ECI) frame for distance computations to keep payload small
+    try:
+        results, warnings = _orbit_propagate_monte_carlo(
+            satellites=satellites_in,
+            start_time=None,
+            end_time=end_dt,
+            duration_seconds=duration_seconds,
+            step_seconds=step_seconds,
+            frames_out=["ECI"],
+            propagator="sgp4",
+            numerical_model=None,
+            samples=samples,
+            seed=None,
+            uncertainty=uncertainty or {},
+            outputs="samples",
+            settings=settings,
+        )
+    except ValueError as e:
+        return json.dumps({"error": str(e)})
+
+    # Build pairwise distance statistics from sample_ephemerides
+    if not results:
+        return json.dumps({"error": "No Monte Carlo results returned"})
+
+    # Assume all satellites share the same time grid
+    first_sat = results[0]
+    summary = first_sat.get("summary_ephemeris") or []
+    times = [row["time"] for row in summary]
+
+    sat_samples: list[tuple[int, list[list[dict]]]] = []
+    for sat in results:
+        norad = sat.get("norad_cat_id")
+        sample_ephem = sat.get("sample_ephemerides")
+        if not sample_ephem:
+            return json.dumps(
+                {
+                    "error": "sample_ephemerides not available; ensure outputs='samples' is supported for this call",
+                }
+            )
+        sat_samples.append((norad, sample_ephem))
+
+    import math
+    import numpy as np
+
+    pairs_output: list[dict[str, Any]] = []
+    n_sats = len(sat_samples)
+    for i in range(n_sats):
+        norad_i, samples_i = sat_samples[i]
+        for j in range(i + 1, n_sats):
+            norad_j, samples_j = sat_samples[j]
+            pair_entry: dict[str, Any] = {
+                "pair": [norad_i, norad_j],
+                "distance_summary": [],
+            }
+            n_times = len(times)
+            # Use min # of stored samples across both sats (sample_ephemerides is capped internally)
+            n_samples = min(len(samples_i), len(samples_j))
+            for t_idx in range(n_times):
+                dists: list[float] = []
+                for s_idx in range(n_samples):
+                    pos_i = samples_i[s_idx][t_idx]["position_km"]
+                    pos_j = samples_j[s_idx][t_idx]["position_km"]
+                    dx = pos_i[0] - pos_j[0]
+                    dy = pos_i[1] - pos_j[1]
+                    dz = pos_i[2] - pos_j[2]
+                    d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    dists.append(d)
+                if not dists:
+                    continue
+                arr = np.array(dists)
+                mean_d = float(arr.mean())
+                p50 = float(np.percentile(arr, 50))
+                p90 = float(np.percentile(arr, 90))
+                p95 = float(np.percentile(arr, 95))
+                p99 = float(np.percentile(arr, 99))
+                pair_entry["distance_summary"].append(
+                    {
+                        "time": times[t_idx],
+                        "mean_distance_km": round(mean_d, 6),
+                        "p50_distance_km": round(p50, 6),
+                        "p90_distance_km": round(p90, 6),
+                        "p95_distance_km": round(p95, 6),
+                        "p99_distance_km": round(p99, 6),
+                    }
+                )
+            pairs_output.append(pair_entry)
+
+    return json.dumps(
+        {
+            "satellites": results,
+            "pairs": pairs_output,
+            "warnings": warnings,
+        }
+    )
+
+
+@mcp.tool()
 def orbit_fit_state_from_points(
     positions: list[dict[str, Any]],
     fit_model: str = "two_body",
