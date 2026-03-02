@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Satellite Distance Time Series</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace;
+      background: #0d1117;
+      color: #e6edf3;
+      padding: 1.5rem;
+      margin: 0;
+      min-height: 100vh;
+    }
+    h1 {
+      font-size: 1.25rem;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+      color: #58a6ff;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: center;
+      margin-bottom: 1.5rem;
+    }
+    .file-input-wrap {
+      position: relative;
+    }
+    .file-input-wrap input[type="file"] {
+      position: absolute;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+    .file-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.875rem;
+      color: #e6edf3;
+    }
+    .file-btn:hover {
+      background: #30363d;
+      border-color: #8b949e;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+    .legend-item input {
+      cursor: pointer;
+    }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+    .slider-wrap label { color: #8b949e; }
+    .filter-wrap { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+    .filter-wrap label { color: #8b949e; }
+    .filter-wrap select:hover { border-color: #8b949e; }
+    .chart-container {
+      position: relative;
+      height: 400px;
+      max-width: 100%;
+    }
+    .status {
+      font-size: 0.8rem;
+      color: #8b949e;
+      margin-top: 0.5rem;
+    }
+    .status.error {
+      color: #f85149;
+    }
+    .status.loaded {
+      color: #7ee787;
+    }
+  </style>
+</head>
+<body>
+  <h1>Satellite Distance Time Series</h1>
+  <p class="status" id="status">Load a JSON file with satellite ephemeris or distance data.</p>
+
+  <div class="controls">
+    <div class="file-input-wrap">
+      <label class="file-btn" for="fileInput">Choose JSON file</label>
+      <input type="file" id="fileInput" accept=".json" />
+    </div>
+    <div class="filter-wrap" id="filterWrap" style="display: none;">
+      <label for="satSelect">Focus on satellite:</label>
+      <select id="satSelect" style="padding: 0.4rem 0.5rem; background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #e6edf3; font-size: 0.85rem; cursor: pointer;">
+        <option value="__all__">All pairs</option>
+      </select>
+    </div>
+    <div class="slider-wrap" id="errorBarWrap" style="display: none;">
+      <label for="errorBarScale">Error bar visibility:</label>
+      <input type="range" id="errorBarScale" min="1" max="100" value="20" title="Scale error bars for visibility (1=actual size, 20=visible default)" />
+      <span id="errorBarScaleValue">20×</span>
+    </div>
+  </div>
+
+  <div class="legend" id="legend"></div>
+  <div class="chart-container">
+    <canvas id="chart"></canvas>
+  </div>
+
+  <script>
+    const errorBarPlugin = {
+      id: 'errorBars',
+      afterDatasetsDraw(chart) {
+        const ctx = chart.ctx;
+        chart.data.datasets.forEach((ds, dsIndex) => {
+          const meta = chart.getDatasetMeta(dsIndex);
+          if (!meta.visible || !ds.data?.length) return;
+          const yScale = chart.scales.y;
+          const color = ds.borderColor || '#888';
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          meta.data.forEach((pt, i) => {
+            const d = ds.data[i];
+            if (d.yMin == null || d.yMax == null) return;
+            const x = pt.x;
+            const yTop = yScale.getPixelForValue(d.yMax);  // larger value = top of chart
+            const yBot = yScale.getPixelForValue(d.yMin);  // smaller value = bottom
+            ctx.beginPath();
+            ctx.moveTo(x, yTop);
+            ctx.lineTo(x, yBot);
+            ctx.stroke();
+            const cap = 8;
+            ctx.beginPath();
+            ctx.moveTo(x - cap / 2, yTop);
+            ctx.lineTo(x + cap / 2, yTop);
+            ctx.moveTo(x - cap / 2, yBot);
+            ctx.lineTo(x + cap / 2, yBot);
+            ctx.stroke();
+          });
+          ctx.restore();
+        });
+      }
+    };
+
+    let chart = null;
+    let seriesData = [];  // { label, color, data, pairIds: [id1, id2], visible }
+    let satelliteList = [];  // { id, label } for dropdown
+
+    const PALETTE = [
+      '#58a6ff', '#7ee787', '#d2a8ff', '#ffa657', '#79c0ff', '#a5d6ff'
+    ];
+
+    function parseInput(json) {
+      let data = json;
+      if (typeof data === 'string') data = JSON.parse(data);
+      if (data.result && typeof data.result === 'string') {
+        data = JSON.parse(data.result);
+      }
+      return data;
+    }
+
+    function extractTimeSeries(data) {
+      if (data.pairs && Array.isArray(data.pairs)) {
+        return fromProximityPairs(data);
+      }
+      if (data.satellites && Array.isArray(data.satellites)) {
+        return fromSatelliteEphemeris(data);
+      }
+      throw new Error('Unknown JSON structure. Expected: satellites+ephemeris or pairs with distance_summary.');
+    }
+
+    function seriesMatchesFilter(series, focusId) {
+      if (!focusId || focusId === '__all__') return true;
+      return series.pairIds && series.pairIds.includes(Number(focusId));
+    }
+
+    function formatTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) +
+        ' ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    function fromProximityPairs(data) {
+      const sats = data.satellites || [];
+      const idToLabel = new Map();
+      const satsOut = [];
+      sats.forEach(s => {
+        const id = s.norad_cat_id;
+        const lbl = s.object_name || `NORAD ${id}`;
+        idToLabel.set(id, lbl);
+        satsOut.push({ id, label: lbl });
+      });
+      satelliteList = satsOut;
+      const series = [];
+      let colorIdx = 0;
+      for (const p of data.pairs) {
+        const [noradI, noradJ] = p.pair;
+        const label = `${idToLabel.get(noradI) || noradI} ↔ ${idToLabel.get(noradJ) || noradJ}`;
+        const points = (p.distance_summary || []).map(d => {
+          const mean = d.mean_distance_km ?? d.p50_distance_km ?? 0;
+          const p50 = d.p50_distance_km ?? mean;
+          const p99 = d.p99_distance_km ?? d.p95_distance_km ?? mean;
+          const pt = { x: formatTime(d.time), y: mean };
+          if (p50 < mean || p99 > mean) {
+            pt.yMin = Math.min(p50, mean);
+            pt.yMax = Math.max(p99, mean);
+          }
+          return pt;
+        });
+        series.push({
+          label,
+          color: PALETTE[colorIdx++ % PALETTE.length],
+          data: points,
+          pairIds: [Number(noradI), Number(noradJ)],
+          visible: true
+        });
+      }
+      return series;
+    }
+
+    function fromSatelliteEphemeris(data) {
+      const sats = data.satellites;
+      const labels = sats.map(s => s.object_name || `NORAD ${s.norad_cat_id || '?'}`);
+      satelliteList = sats.map((s, i) => ({ id: s.norad_cat_id, label: labels[i] }));
+      const n = sats.length;
+      const positions = sats.map(s => {
+        const ephem = s.summary_ephemeris || s.ephemeris || [];
+        return ephem.map(e => ({
+          time: e.time,
+          pos: e.mean_position_km || e.position_km,
+          rad: e.p95_radius_km ?? e.p90_radius_km ?? e.p99_radius_km ?? 0
+        }));
+      });
+      const nTimes = Math.min(...positions.map(p => p.length));
+      if (nTimes === 0) throw new Error('No ephemeris positions found.');
+
+      const times = positions[0].map(p => formatTime(p.time));
+      const series = [];
+      let colorIdx = 0;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const points = [];
+          for (let t = 0; t < nTimes; t++) {
+            const ei = positions[i][t];
+            const ej = positions[j][t];
+            const pi = ei?.pos;
+            const pj = ej?.pos;
+            if (pi && pj) {
+              const d = Math.hypot(pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]);
+              const r1 = ei?.rad ?? 0, r2 = ej?.rad ?? 0;
+              const err = Math.sqrt(r1 * r1 + r2 * r2);
+              const pt = { x: times[t], y: d };
+              if (err > 0) {
+                pt.yMin = Math.max(0, d - err);
+                pt.yMax = d + err;
+              }
+              points.push(pt);
+            }
+          }
+          series.push({
+            label: `${labels[i]} ↔ ${labels[j]}`,
+            color: PALETTE[colorIdx++ % PALETTE.length],
+            data: points,
+            pairIds: [Number(sats[i].norad_cat_id), Number(sats[j].norad_cat_id)],
+            visible: true
+          });
+        }
+      }
+      return series;
+    }
+
+    function getFilteredSeries() {
+      const focusId = document.getElementById('satSelect')?.value;
+      return seriesData.filter(s => s.visible && seriesMatchesFilter(s, focusId));
+    }
+
+    function renderLegend() {
+      const container = document.getElementById('legend');
+      container.innerHTML = '';
+      const focusId = document.getElementById('satSelect')?.value;
+      seriesData.forEach((s, i) => {
+        if (!seriesMatchesFilter(s, focusId)) return;
+        const div = document.createElement('div');
+        div.className = 'legend-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = s.visible;
+        cb.id = `series-${i}`;
+        cb.addEventListener('change', () => {
+          seriesData[i].visible = cb.checked;
+          updateChart();
+        });
+        const label = document.createElement('label');
+        label.htmlFor = `series-${i}`;
+        label.style.cursor = 'pointer';
+        label.innerHTML = `&nbsp;<span style="color:${s.color}">●</span> ${s.label}`;
+        div.appendChild(cb);
+        div.appendChild(label);
+        container.appendChild(div);
+      });
+    }
+
+    function scaleErrorBars(data, scale) {
+      if (!data?.length || scale <= 1) return data;
+      return data.map(pt => {
+        if (pt.yMin == null || pt.yMax == null) return pt;
+        const y = pt.y;
+        const half = (pt.yMax - pt.yMin) / 2;
+        const scaledHalf = half * scale;
+        return { ...pt, yMin: Math.max(0, y - scaledHalf), yMax: y + scaledHalf };
+      });
+    }
+
+    function updateChart() {
+      if (!chart) return;
+      const scale = parseFloat(document.getElementById('errorBarScale')?.value ?? 1);
+      chart.data.datasets = getFilteredSeries()
+        .map(s => ({
+          label: s.label,
+          data: scaleErrorBars(s.data, scale),
+          borderColor: s.color,
+          backgroundColor: s.color + '20',
+          borderWidth: 2,
+          fill: false,
+          tension: 0.1,
+          pointRadius: 3
+        }));
+      chart.update();
+    }
+
+    function render() {
+      if (seriesData.length === 0) return;
+
+      const ctx = document.getElementById('chart').getContext('2d');
+      if (chart) chart.destroy();
+
+      const scale = parseFloat(document.getElementById('errorBarScale')?.value ?? 1);
+      const hasErrorBars = seriesData.some(s => s.data?.some(p => p.yMin != null || p.yMax != null));
+      document.getElementById('errorBarWrap').style.display = hasErrorBars ? 'flex' : 'none';
+      document.getElementById('errorBarScaleValue').textContent = scale + '×';
+
+      const satSelect = document.getElementById('satSelect');
+      if (satelliteList.length > 0) {
+        const currentVal = satSelect.value;
+        satSelect.innerHTML = '<option value="__all__">All pairs</option>' +
+          satelliteList.map(s => `<option value="${s.id}">${s.label}</option>`).join('');
+        satSelect.value = currentVal && satelliteList.some(s => String(s.id) === currentVal) ? currentVal : '__all__';
+        document.getElementById('filterWrap').style.display = 'flex';
+      }
+
+      chart = new Chart(ctx, {
+        type: 'line',
+        plugins: [errorBarPlugin],
+        data: {
+          datasets: getFilteredSeries()
+            .map(s => ({
+              label: s.label,
+              data: scaleErrorBars(s.data, scale),
+              borderColor: s.color,
+              backgroundColor: s.color + '20',
+              borderWidth: 2,
+              fill: false,
+              tension: 0.1,
+              pointRadius: 3
+            }))
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false }
+          },
+          scales: {
+            x: {
+              type: 'category',
+              title: { display: true, text: 'Time', color: '#8b949e' },
+              grid: { color: '#30363d' },
+              ticks: { color: '#8b949e', maxRotation: 45 }
+            },
+            y: {
+              title: { display: true, text: 'Distance (km)', color: '#8b949e' },
+              grid: { color: '#30363d' },
+              ticks: { color: '#8b949e' }
+            }
+          }
+        }
+      });
+
+      renderLegend();
+    }
+
+    function loadData(data) {
+      seriesData = extractTimeSeries(data);
+      render();
+    }
+
+    document.getElementById('errorBarScale')?.addEventListener('input', (e) => {
+      document.getElementById('errorBarScaleValue').textContent = e.target.value + '×';
+      updateChart();
+    });
+
+    document.getElementById('satSelect')?.addEventListener('change', () => {
+      renderLegend();
+      updateChart();
+    });
+
+    document.getElementById('fileInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      const status = document.getElementById('status');
+      if (!file) {
+        status.textContent = 'No file selected.';
+        status.className = 'status';
+        return;
+      }
+      try {
+        const text = await file.text();
+        const json = JSON.parse(text);
+        const data = parseInput(json);
+        loadData(data);
+        status.textContent = `Loaded ${seriesData.length} pair(s), ${seriesData[0]?.data?.length || 0} timesteps.`;
+        status.className = 'status loaded';
+      } catch (err) {
+        status.textContent = 'Error: ' + err.message;
+        status.className = 'status error';
+      }
+    });
+
+    fetch('tri-sat-distances.json')
+      .then(r => r.json())
+      .then(json => {
+        const status = document.getElementById('status');
+        try {
+          const data = parseInput(json);
+          loadData(data);
+          status.textContent = `Loaded ${seriesData.length} pair(s) from tri-sat-distances.json.`;
+          status.className = 'status loaded';
+        } catch (e) {
+          status.textContent = 'Auto-load failed: ' + e.message + '. Use file picker.';
+        }
+      })
+      .catch(() => {
+        document.getElementById('status').textContent = 'Open via a local server (e.g. python -m http.server) to auto-load, or use the file picker.';
+      });
+  </script>
+</body>
+</html>

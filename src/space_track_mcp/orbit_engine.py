@@ -20,6 +20,24 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _tle_epoch_iso(line1: str) -> str | None:
+    """Parse TLE epoch from line1 (columns 18-32) and return ISO8601 string."""
+    if len(line1) < 33:
+        return None
+    try:
+        s = line1[17:32].strip()  # "26058.25169714"
+        parts = s.split(".")
+        yy = int(parts[0][:2])
+        doy = int(parts[0][2:5])
+        frac = float("0." + parts[1]) if len(parts) > 1 else 0.0
+        year = 2000 + yy if yy < 57 else 1900 + yy
+        base = datetime(year, 1, 1, tzinfo=timezone.utc)
+        dt = base + timedelta(days=doy - 1, seconds=frac * 86400)
+        return dt.isoformat().replace("+00:00", "Z")
+    except (ValueError, IndexError):
+        return None
+
+
 def build_time_grid(
     start_time: datetime | None,
     end_time: datetime | None,
@@ -348,16 +366,27 @@ def orbit_propagate_monte_carlo(
             "type": mc_type,
             "frame": "TEME",
             "samples": samples,
+            "propagation_model": "numerical (two-body+J2)",
         }
         if state_sigma:
             mc_model["pos_sigma_km"] = state_sigma.get("pos_km")
             mc_model["vel_sigma_km_s"] = state_sigma.get("vel_km_s")
+        try:
+            import sgp4
+            mc_model["sgp4_version"] = getattr(sgp4, "__version__", "?")
+        except ImportError:
+            mc_model["sgp4_version"] = None
+
+        tle_epoch_iso: str | None = None
+        if tle1 and tle2:
+            tle_epoch_iso = _tle_epoch_iso(tle1)
 
         out = {
             "norad_cat_id": norad,
             "object_name": name,
             "summary_ephemeris": summary_ephemeris,
             "samples": samples,
+            "tle_epoch": tle_epoch_iso,
             "metadata": {
                 "frames_out": frames_out,
                 "step_seconds": step_seconds,
@@ -366,6 +395,12 @@ def orbit_propagate_monte_carlo(
                 "earth_rotation_model": "GMST (IAU 1982-style)",
                 "lla_datum": "WGS84",
                 "mc_model": mc_model,
+                "tle_epoch": tle_epoch_iso,
+                "propagation_frame": "TEME (ECI)",
+                "perturbation_sigmas_used": {
+                    "pos_km": mc_model.get("pos_sigma_km"),
+                    "vel_km_s": mc_model.get("vel_sigma_km_s"),
+                } if state_sigma else None,
             },
         }
         if outputs == "samples":

@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SDA Satellite Classification — Space Domain Awareness</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --success: #7ee787;
+      --warning: #d29922;
+      --danger: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 1.5rem;
+      margin: 0;
+      min-height: 100vh;
+    }
+    h1 {
+      font-size: 1.35rem;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+      color: var(--accent);
+    }
+    .subtitle {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 1.5rem;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.25rem;
+      align-items: flex-end;
+      margin-bottom: 1.5rem;
+      padding: 1.25rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .controls-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .controls-group label {
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .controls select {
+      padding: 0.5rem 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 0.9rem;
+      min-width: 220px;
+      cursor: pointer;
+    }
+    .controls select:hover { border-color: var(--muted); }
+    .controls select[multiple] { min-height: 7.5rem; }
+    .controls .btn-wrap { display: flex; gap: 0.5rem; align-items: center; }
+    .controls .hidden { display: none !important; }
+    .btn {
+      padding: 0.5rem 1rem;
+      background: var(--accent);
+      color: var(--bg);
+      border: none;
+      border-radius: 6px;
+      font-weight: 500;
+      cursor: pointer;
+      font-size: 0.875rem;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--muted); }
+    .btn:disabled, .btn-secondary:disabled {
+      opacity: 0.5; cursor: not-allowed; pointer-events: none;
+    }
+    .status {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-left: auto;
+    }
+    .status.loading { color: var(--accent); }
+    .status.error { color: var(--danger); }
+    .status.loaded { color: var(--success); }
+    .viz {
+      display: grid;
+      gap: 1rem;
+      max-width: 1200px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      overflow: hidden;
+    }
+    .card h2 {
+      font-size: 0.95rem;
+      font-weight: 600;
+      margin: 0 0 0.75rem 0;
+      color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.5rem;
+    }
+    .card p { margin: 0.5rem 0; font-size: 0.9rem; line-height: 1.5; }
+    .card ul { margin: 0.5rem 0; padding-left: 1.25rem; }
+    .card li { margin: 0.25rem 0; font-size: 0.875rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+    .badge-regime { background: #1f6feb33; color: var(--accent); }
+    .badge-ok { background: #23863633; color: var(--success); }
+    .badge-warn { background: #9e6a0333; color: var(--warning); }
+    .badge-fail { background: #da363333; color: var(--danger); }
+    .confidence-bar {
+      height: 6px;
+      background: var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 0.25rem;
+      max-width: 120px;
+    }
+    .confidence-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 3px;
+    }
+    .evidence-list { font-size: 0.8rem; color: var(--muted); margin-top: 0.5rem; }
+    .evidence-list code { background: var(--bg); padding: 0.1rem 0.3rem; border-radius: 3px; }
+    .caveat { font-size: 0.8rem; color: var(--warning); margin-top: 0.5rem; }
+    .empty { color: var(--muted); font-style: italic; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; }
+    table { width: 100%; font-size: 0.85rem; border-collapse: collapse; }
+    th, td { padding: 0.4rem 0.6rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .section-status { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+    .section-chip {
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .section-chip.valid { border-color: var(--success); color: var(--success); }
+    .chart-container { position: relative; height: 280px; margin-top: 0.5rem; }
+    .slider-wrap { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; }
+    .slider-wrap label { color: var(--muted); }
+    .slider-wrap input[type="range"] { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Satellite Classification Dashboard</h1>
+  <p class="subtitle">Space Domain Awareness — Evidence-based orbital and behavioral analysis</p>
+
+  <div id="apiBanner" style="display:none; padding:0.75rem 1rem; margin-bottom:1rem; background:rgba(248,81,73,0.15); border:1px solid var(--danger); border-radius:8px; color:var(--danger); font-size:0.9rem;"></div>
+
+  <div class="controls">
+    <div class="controls-group">
+      <label for="noradSelect">Select satellites</label>
+      <select id="noradSelect" multiple size="6" title="Hold Ctrl/Cmd to multi-select">
+        <option value="25544">25544 — ISS</option>
+        <option value="48274">48274 — Starlink (LEO)</option>
+        <option value="20580">20580 — Hubble Space Telescope</option>
+        <option value="43013">43013 — O3b</option>
+        <option value="37820">37820 — OneWeb</option>
+        <option value="27607">27607 — USA-326</option>
+        <option value="57054">57054 — Capella</option>
+        <option value="51636">51636 — Cosmos 2559</option>
+        <option value="54972">54972 — Cosmos 2558</option>
+        <option value="28647">28647 — USA-224</option>
+      </select>
+    </div>
+    <div class="controls-group">
+      <label for="noradCustom">Or enter NORAD IDs</label>
+      <input type="text" id="noradCustom" placeholder="e.g. 48274, 25544, 20580"
+        style="padding:0.5rem 0.75rem; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); width:200px; font-size:0.9rem;" />
+    </div>
+    <div class="btn-wrap">
+      <button class="btn" id="analyzeBtn">Analyze</button>
+      <button class="btn btn-secondary" id="projectBtn" disabled>Project (Monte Carlo)</button>
+    </div>
+    <div class="controls-group hidden">
+      <label class="file-btn btn btn-secondary" for="fileInput">Load analysis</label>
+      <input type="file" id="fileInput" accept=".json" style="display:none" />
+    </div>
+    <div class="controls-group hidden">
+      <label class="file-btn btn btn-secondary" for="projectFileInput">Load projection</label>
+      <input type="file" id="projectFileInput" accept=".json" style="display:none" />
+    </div>
+    <span class="status" id="status">Select one or more satellites and click Analyze.</span>
+  </div>
+
+  <div class="viz" id="viz">
+    <div class="empty" id="emptyState">No analysis loaded. Select satellites and click Analyze.</div>
+  </div>
+  <div id="projectionSection" style="display:none;"></div>
+
+  <script>
+    (function() {
+      const params = new URLSearchParams(window.location.search);
+      const apiParam = params.get('api');
+      const host = window.location.hostname || '';
+      const port = (window.location.port || '80') === '80' && window.location.protocol === 'https:' ? '443' : (window.location.port || '80');
+      const isDashboard = (host === '127.0.0.1' || host === 'localhost') && port === '8765';
+      if (apiParam) {
+        window.API_BASE = apiParam.replace(/\/$/, '');
+      } else if (isDashboard) {
+        window.API_BASE = window.location.origin;
+      } else {
+        window.API_BASE = 'http://127.0.0.1:8765';
+      }
+    })();
+    document.addEventListener('DOMContentLoaded', async () => {
+      const banner = document.getElementById('apiBanner');
+      const host = window.location.hostname || '';
+      const port = window.location.port || '8765';
+      const isFromDashboard = (host === '127.0.0.1' || host === 'localhost') && port === '8765';
+      if (isFromDashboard) return;
+      try {
+        const r = await fetch(`${window.API_BASE}/api/health`);
+        const ok = r.ok && (await r.json().catch(() => ({}))).ok;
+        if (ok) {
+          if (window.location.search.includes('api=') && document.getElementById('status'))
+            document.getElementById('status').textContent =
+              'Connected to API. Select satellites and click Analyze.';
+          return;
+        }
+      } catch (_) {}
+      if (banner) {
+        banner.innerHTML = 'Dashboard API not connected. <a href="http://127.0.0.1:8765" style="color:inherit;text-decoration:underline;">Open http://127.0.0.1:8765</a> after running: <code>python examples/serve_classification.py</code> from repo root.';
+        banner.style.display = 'block';
+      }
+    });
+    const noradSelect = document.getElementById('noradSelect');
+    const noradCustom = document.getElementById('noradCustom');
+    const analyzeBtn = document.getElementById('analyzeBtn');
+    const projectBtn = document.getElementById('projectBtn');
+    const fileInput = document.getElementById('fileInput');
+    const projectFileInput = document.getElementById('projectFileInput');
+    const statusEl = document.getElementById('status');
+    const vizEl = document.getElementById('viz');
+    const projectionSection = document.getElementById('projectionSection');
+    let projectionChart = null;
+
+    function setStatus(msg, className = '') {
+      statusEl.textContent = msg;
+      statusEl.className = 'status ' + className;
+    }
+
+    function getSelectedNoradIds() {
+      const fromSelect = Array.from(noradSelect.selectedOptions).map(o => o.value.trim()).filter(Boolean);
+      const fromCustom = (noradCustom.value || '')
+        .split(/[,;\s]+/)
+        .map(s => s.trim())
+        .filter(s => /^\d+$/.test(s))
+        .map(s => parseInt(s, 10));
+      const combined = [...new Set([...fromSelect.map(Number), ...fromCustom])];
+      return combined;
+    }
+
+    function render(data) {
+      if (!data || data.error) {
+        vizEl.innerHTML = `<div class="empty" id="emptyState">${data?.error || 'Invalid data'}</div>`;
+        return;
+      }
+      const items = Array.isArray(data) ? data : [data];
+      if (items.length === 0) {
+        vizEl.innerHTML = '<div class="empty" id="emptyState">No analysis data.</div>';
+        return;
+      }
+      vizEl.innerHTML = items.map((d, idx) => renderOneAnalysis(d, idx, items.length)).join('');
+    }
+
+    function renderOneAnalysis(data, idx, total) {
+      const meta = data.metadata || {};
+      const dq = data.data_quality || {};
+      const regime = data.orbit_regime || {};
+      const signals = data.derived_signals || {};
+      const mission = data.mission_inference || {};
+      const summary = data.summary || {};
+      const sectionStatus = dq.section_status || {};
+
+      const titleExtra = total > 1 ? ` <span class="badge badge-regime">${idx + 1} / ${total}</span>` : '';
+      let html = '';
+
+      // Summary + Data Quality
+      html += `
+        <div class="card">
+          <h2>Executive Summary${titleExtra}</h2>
+          <p><strong>${meta.name || 'NORAD ' + data.norad_id}</strong></p>
+          ${summary.one_paragraph ? `<p>${summary.one_paragraph}</p>` : ''}
+          ${summary.bullets?.length ? '<ul>' + summary.bullets.map(b => `<li>${b}</li>`).join('') + '</ul>' : ''}
+          <div class="section-status">
+            ${Object.entries(sectionStatus).map(([k, v]) => `
+              <span class="section-chip ${v.valid ? 'valid' : ''}" title="${(v.warnings || []).join('; ')}">
+                ${k.replace(/_/g, ' ')}: ${v.valid ? '✓' : '—'}
+              </span>
+            `).join('')}
+          </div>
+          <p class="evidence-list"><strong>Data quality:</strong> ${dq.score != null ? (dq.score * 100).toFixed(0) + '%' : '—'}
+            ${dq.tracking_quality ? ` • Tracking: ${dq.tracking_quality}` : ''}
+            ${dq.interpretation_reliability != null ? ` • Reliability: ${(dq.interpretation_reliability * 100).toFixed(0)}%` : ''}
+          </p>
+          ${dq.warnings?.length ? `<p class="caveat">⚠ ${dq.warnings.join(' ')}</p>` : ''}
+        </div>
+      `;
+
+      // Orbit Regime
+      html += `
+        <div class="card">
+          <h2>Orbit Regime</h2>
+          <p><span class="badge badge-regime">${(regime.regime || 'UNKNOWN').toUpperCase()}</span></p>
+          <div class="grid-2">
+            ${regime.altitude_km?.mean != null ? `<p><strong>Altitude:</strong> ~${regime.altitude_km.mean.toFixed(0)} km</p>` : ''}
+            ${regime.inclination_deg != null ? `<p><strong>Inclination:</strong> ${regime.inclination_deg.toFixed(1)}°</p>` : ''}
+            ${regime.eccentricity?.mean != null ? `<p><strong>Eccentricity:</strong> ${regime.eccentricity.mean.toFixed(4)}</p>` : ''}
+            ${regime.period_min?.mean != null ? `<p><strong>Period:</strong> ~${regime.period_min.mean.toFixed(0)} min</p>` : ''}
+          </div>
+        </div>
+      `;
+
+      // SSO
+      const sso = signals.sun_synchronous || {};
+      if (Object.keys(sso).length) {
+        html += `
+          <div class="card">
+            <h2>Sun-Synchronous</h2>
+            <p><span class="badge ${sso.is_sso ? 'badge-ok' : 'badge-warn'}">${sso.is_sso ? 'SSO' : 'Not SSO'}</span></p>
+            ${sso.ltan_hours != null ? `<p><strong>LTAN:</strong> ~${sso.ltan_hours.toFixed(1)} h</p>` : ''}
+            ${sso.raan_precession_deg_day != null ? `<p><strong>RAAN precession:</strong> ${sso.raan_precession_deg_day.toFixed(3)}°/day</p>` : ''}
+            ${sso.confidence != null ? `<p>Confidence: <span class="confidence-bar"><span class="confidence-fill" style="width:${sso.confidence*100}%"></span></span> ${(sso.confidence*100).toFixed(0)}%</p>` : ''}
+          </div>
+        `;
+      }
+
+      // Maneuvers
+      const manEvents = signals.maneuvers?.events || [];
+      if (manEvents.length) {
+        html += `
+          <div class="card">
+            <h2>Maneuvers (${manEvents.length} events)</h2>
+            <table>
+              <thead><tr><th>Start UTC</th><th>Type</th><th>Δa (km)</th><th>ΔV est (m/s)</th><th>Confidence</th></tr></thead>
+              <tbody>
+                ${manEvents.map(m => `
+                  <tr>
+                    <td>${m.start_utc || '—'}</td>
+                    <td>${m.type || '—'}</td>
+                    <td>${m.delta_a_km != null ? m.delta_a_km.toFixed(2) : '—'}</td>
+                    <td>${m.delta_v_est_mps != null ? m.delta_v_est_mps.toFixed(1) : '—'}</td>
+                    <td>${m.confidence != null ? (m.confidence*100).toFixed(0) + '%' : '—'}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      // GEO
+      const geo = signals.geo_behavior || {};
+      if (geo.is_geo_like) {
+        html += `
+          <div class="card">
+            <h2>GEO Behavior</h2>
+            <p><span class="badge badge-ok">GEO-like</span></p>
+            ${geo.longitude_deg != null ? `<p><strong>Mean longitude:</strong> ${geo.longitude_deg.toFixed(1)}°</p>` : ''}
+            ${geo.drift_rate_deg_per_day != null ? `<p><strong>Drift rate:</strong> ${geo.drift_rate_deg_per_day.toFixed(4)}°/day</p>` : ''}
+          </div>
+        `;
+      }
+
+      // Revisit
+      const rev = signals.revisit || {};
+      if (rev.ground_track_repeat_days != null || rev.roi_passes?.length) {
+        html += `
+          <div class="card">
+            <h2>Revisit / Ground Track</h2>
+            ${rev.ground_track_repeat_days != null ? `<p><strong>Repeat cycle:</strong> ${rev.ground_track_repeat_days.toFixed(1)} days</p>` : ''}
+            ${rev.roi_passes?.length ? `<p><strong>ROI passes:</strong> ${rev.roi_passes.map(r => r.passes).join(', ')}</p>` : ''}
+          </div>
+        `;
+      }
+
+      // Proximity
+      const prox = signals.proximity_ops || {};
+      if (prox.status === 'performed' && prox.signals?.length) {
+        html += `
+          <div class="card">
+            <h2>Proximity Ops</h2>
+            <p>Candidates considered: ${prox.candidates_considered || '—'}</p>
+            <table>
+              <thead><tr><th>Target NORAD</th><th>Min range (km)</th><th>TCA UTC</th></tr></thead>
+              <tbody>
+                ${prox.signals.slice(0, 10).map(s => `
+                  <tr>
+                    <td>${s.target_norad_id}</td>
+                    <td>${s.min_range_km?.toFixed(2) ?? '—'}</td>
+                    <td>${s.tca_utc || '—'}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (prox.status === 'skipped' && prox.reason) {
+        html += `<div class="card"><h2>Proximity Ops</h2><p class="empty">Skipped: ${prox.reason}</p></div>`;
+      }
+
+      // Mission Inference
+      const prim = mission.primary;
+      if (prim) {
+        html += `
+          <div class="card">
+            <h2>Mission Inference</h2>
+            <p><strong>Primary:</strong> ${prim.label} <span class="badge badge-ok">${(prim.confidence*100).toFixed(0)}%</span></p>
+            ${mission.alternatives?.length ? `
+              <p><strong>Alternatives:</strong></p>
+              <ul>${mission.alternatives.map(a => `<li>${a.label} (${(a.confidence*100).toFixed(0)}%)</li>`).join('')}</ul>
+            ` : ''}
+            ${mission.caveats?.length ? `<p class="caveat">${mission.caveats.join(' ')}</p>` : ''}
+          </div>
+        `;
+      }
+
+      // Analysis Window
+      const win = data.analysis_window || {};
+      html += `
+        <div class="card">
+          <h2>Analysis Window</h2>
+          <p><strong>TLE count:</strong> ${win.tle_count ?? '—'}</p>
+          <p><strong>Start:</strong> ${win.start_utc ?? '—'}</p>
+          <p><strong>End:</strong> ${win.end_utc ?? '—'}</p>
+        </div>
+      `;
+
+      return html;
+    }
+
+    async function fetchAnalysis(noradIds) {
+      if (!noradIds.length) {
+        setStatus('Select at least one satellite', 'error');
+        return;
+      }
+      setStatus(`Analyzing ${noradIds.length} satellite(s)…`, 'loading');
+      analyzeBtn.disabled = true;
+      try {
+        const results = await Promise.all(
+          noradIds.map(id => fetch(`${API_BASE}/api/analyze/${id}`).then(r => r.json()))
+        );
+        const ok = results.filter(r => !r.error);
+        const errs = results.filter(r => r.error);
+        if (ok.length === 0) {
+          throw new Error(errs[0]?.error || 'All analyses failed');
+        }
+        if (errs.length) {
+          setStatus(`Loaded ${ok.length}, failed: ${errs.map(e => e.error).join('; ')}`, 'error');
+        } else {
+          setStatus(`Loaded analysis for ${ok.length} satellite(s)`, 'loaded');
+        }
+        render(ok);
+        projectBtn.disabled = false;
+      } catch (e) {
+        setStatus('Analysis failed: ' + e.message + '. Use Load JSON with satellite_analyze output.', 'error');
+        render(null);
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+    }
+
+    analyzeBtn.addEventListener('click', () => {
+      const noradIds = getSelectedNoradIds();
+      if (noradIds.length) fetchAnalysis(noradIds);
+      else setStatus('Select at least one satellite', 'error');
+    });
+
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let data = JSON.parse(text);
+        if (data.result && typeof data.result === 'string') data = JSON.parse(data.result);
+        const items = Array.isArray(data) ? data : [data];
+        render(items.length ? (items.length === 1 ? items[0] : items) : null);
+        setStatus(`Loaded ${items.length} analysis${items.length === 1 ? '' : 'es'}`, items.length ? 'loaded' : 'error');
+        projectBtn.disabled = !items.length;
+      } catch (err) {
+        setStatus('Error: ' + err.message, 'error');
+        render(null);
+      }
+    });
+
+    projectFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let data = JSON.parse(text);
+        if (data.result && typeof data.result === 'string') data = JSON.parse(data.result);
+        if (data.satellites?.[0]?.summary_ephemeris) {
+          data.duration_hours = data.duration_hours ?? 6;
+          data.step_minutes = data.step_minutes ?? 20;
+          data.samples = data.satellites[0].samples ?? 200;
+          renderProjection(data);
+          const n = data.satellites.length;
+          setStatus(`Loaded projection for ${n} satellite(s)`, 'loaded');
+        } else {
+          setStatus('File has no summary_ephemeris (use spacetrack_project_positions or orbit_propagate_monte_carlo output)', 'error');
+          renderProjection(null);
+        }
+      } catch (err) {
+        setStatus('Error: ' + err.message, 'error');
+        renderProjection(null);
+      }
+    });
+
+    function formatTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) +
+        ' ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    const ORBIT_BANDS = [
+      { min: 0, max: 300, label: 'VLEO', color: 'rgba(110, 66, 193, 0.15)' },
+      { min: 300, max: 2000, label: 'LEO', color: 'rgba(88, 166, 255, 0.12)' },
+      { min: 2000, max: 17893, label: 'MEO', color: 'rgba(126, 231, 135, 0.12)' },
+      { min: 17893, max: 33997, label: 'HEO', color: 'rgba(255, 166, 87, 0.10)' },
+      { min: 33997, max: 37575, label: 'GEO', color: 'rgba(210, 168, 255, 0.15)' },
+      { min: 37575, max: 100000, label: 'HEO', color: 'rgba(255, 166, 87, 0.10)' }
+    ];
+
+    const orbitBandsPlugin = {
+      id: 'orbitBands',
+      beforeDatasetsDraw(chart) {
+        const bands = chart.options.plugins?.orbitBands;
+        if (!bands?.length) return;
+        const ctx = chart.ctx;
+        const yScale = chart.scales.y;
+        const chartArea = chart.chartArea;
+        const left = chartArea.left;
+        const right = chartArea.right;
+        ctx.save();
+        bands.forEach(b => {
+          const yTop = yScale.getPixelForValue(b.max);
+          const yBot = yScale.getPixelForValue(b.min);
+          if (yTop >= chartArea.bottom || yBot <= chartArea.top) return;
+          ctx.fillStyle = b.color;
+          ctx.fillRect(left, yTop, right - left, yBot - yTop);
+          ctx.font = '10px sans-serif';
+          ctx.fillStyle = 'rgba(139, 148, 158, 0.7)';
+          ctx.textAlign = 'right';
+          const midY = (yTop + yBot) / 2;
+          if (midY >= chartArea.top && midY <= chartArea.bottom) {
+            ctx.fillText(b.label, right - 4, midY + 4);
+          }
+        });
+        ctx.restore();
+      }
+    };
+
+    const errorBarPlugin = {
+      id: 'errorBars',
+      afterDatasetsDraw(chart) {
+        const ctx = chart.ctx;
+        chart.data.datasets.forEach((ds, dsIndex) => {
+          const meta = chart.getDatasetMeta(dsIndex);
+          if (!meta.visible || !ds.data?.length) return;
+          const yScale = chart.scales.y;
+          const color = ds.borderColor || '#58a6ff';
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          meta.data.forEach((pt, i) => {
+            const d = ds.data[i];
+            if (d.yMin == null || d.yMax == null) return;
+            const x = pt.x;
+            const yTop = yScale.getPixelForValue(d.yMax);
+            const yBot = yScale.getPixelForValue(d.yMin);
+            ctx.beginPath();
+            ctx.moveTo(x, yTop);
+            ctx.lineTo(x, yBot);
+            ctx.stroke();
+            const cap = 6;
+            ctx.beginPath();
+            ctx.moveTo(x - cap / 2, yTop);
+            ctx.lineTo(x + cap / 2, yTop);
+            ctx.moveTo(x - cap / 2, yBot);
+            ctx.lineTo(x + cap / 2, yBot);
+            ctx.stroke();
+          });
+          ctx.restore();
+        });
+      }
+    };
+
+    const SATELLITE_COLORS = ['#58a6ff', '#7ee787', '#d2a8ff', '#ffa657', '#79c0ff', '#ff7b72', '#a5d6ff', '#ffab70'];
+
+    function renderProjection(data) {
+      if (!data || data.error) {
+        projectionSection.style.display = 'none';
+        projectionSection.innerHTML = '';
+        if (projectionChart) {
+          projectionChart.destroy();
+          projectionChart = null;
+        }
+        return;
+      }
+      const satellites = data.satellites || [];
+      if (!satellites.length) {
+        projectionSection.style.display = 'none';
+        return;
+      }
+      const rad = (e) => e.p95_radius_km ?? e.p90_radius_km ?? 0;
+      const satSeries = satellites.map((sat, idx) => {
+        const ephem = sat.summary_ephemeris || [];
+        const labels = ephem.map(e => formatTime(e.time));
+        const color = SATELLITE_COLORS[idx % SATELLITE_COLORS.length];
+        return {
+          name: sat.object_name || `NORAD ${sat.norad_cat_id}`,
+          color,
+          labels,
+          rawPointsByView: {
+            altitude: ephem.map((e, i) => {
+              const alt = e.alt_km ?? (e.mean_position_km ? Math.hypot(...e.mean_position_km) - 6378.137 : 0);
+              const r = rad(e);
+              const pt = { x: labels[i], y: alt };
+              if (r > 0) { pt.yMin = Math.max(0, alt - r); pt.yMax = alt + r; }
+              return pt;
+            }),
+            x: ephem.map((e, i) => {
+              const pos = e.mean_position_km || [0,0,0];
+              const r = rad(e);
+              const pt = { x: labels[i], y: pos[0] };
+              if (r > 0) { pt.yMin = pos[0] - r; pt.yMax = pos[0] + r; }
+              return pt;
+            }),
+            y: ephem.map((e, i) => {
+              const pos = e.mean_position_km || [0,0,0];
+              const r = rad(e);
+              const pt = { x: labels[i], y: pos[1] };
+              if (r > 0) { pt.yMin = pos[1] - r; pt.yMax = pos[1] + r; }
+              return pt;
+            }),
+            z: ephem.map((e, i) => {
+              const pos = e.mean_position_km || [0,0,0];
+              const r = rad(e);
+              const pt = { x: labels[i], y: pos[2] };
+              if (r > 0) { pt.yMin = pos[2] - r; pt.yMax = pos[2] + r; }
+              return pt;
+            })
+          }
+        };
+      });
+      const labels = satSeries[0]?.labels || [];
+      const names = satSeries.map(s => s.name).join(', ');
+
+      function scaleErrorBars(data, scale) {
+        if (!data?.length) return data;
+        const s = Math.max(1, scale);
+        return data.map(pt => {
+          if (pt.yMin == null || pt.yMax == null) return { x: pt.x, y: pt.y };
+          const y = pt.y;
+          const half = (pt.yMax - pt.yMin) / 2;
+          const scaledHalf = half * s;
+          return { x: pt.x, y: pt.y, yMin: y - scaledHalf, yMax: y + scaledHalf };
+        });
+      }
+
+      const defaultErrorScale = 1;
+      const viewLabels = { altitude: 'Altitude (km)', x: 'X (km) ECI', y: 'Y (km) ECI', z: 'Z (km) ECI' };
+      projectionSection.style.display = 'block';
+      projectionSection.innerHTML = `
+        <div class="card" style="margin-top:1rem;">
+          <h2>Monte Carlo Projection — ${names}</h2>
+          <p class="evidence-list">${data.duration_hours || 6} h forward, ${data.step_minutes || 20} min step, ${data.samples || 200} samples. Position in TEME (ECI) with p95 uncertainty band.</p>
+          <div class="slider-wrap" style="margin-bottom:0.5rem; flex-wrap:wrap;">
+            <label for="projView">Axis:</label>
+            <select id="projView" style="padding:0.3rem 0.5rem; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:0.85rem;">
+              <option value="altitude">Altitude</option>
+              <option value="x">X (ECI)</option>
+              <option value="y">Y (ECI)</option>
+              <option value="z">Z (ECI)</option>
+            </select>
+            <label for="projErrorScale">Error bar:</label>
+            <input type="range" id="projErrorScale" min="1" max="100" value="${defaultErrorScale}" title="Scale error bars for visibility" />
+            <span id="projErrorScaleValue">${defaultErrorScale}×</span>
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
+              <input type="checkbox" id="projYFromZero" />
+              Y from zero
+            </label>
+            <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
+              <input type="checkbox" id="projShowAllOrbits" />
+              Show all orbital types
+            </label>
+          </div>
+          <div class="chart-container"><canvas id="projectionChart"></canvas></div>
+        </div>
+      `;
+      if (projectionChart) projectionChart.destroy();
+      const ctx = document.getElementById('projectionChart')?.getContext('2d');
+      if (!ctx) return;
+
+      let projErrorScale = defaultErrorScale;
+      let projView = 'altitude';
+      let projYFromZero = false;
+      let projShowAllOrbits = false;
+      function getScaledData() {
+        return satSeries.map(s => scaleErrorBars(s.rawPointsByView[projView], projErrorScale));
+      }
+
+      function getYBounds(allDatasets, clampZero) {
+        let yMin = Infinity, yMax = -Infinity;
+        allDatasets.forEach(data => {
+          data.forEach(pt => {
+            const lo = pt.yMin != null ? pt.yMin : pt.y;
+            const hi = pt.yMax != null ? pt.yMax : pt.y;
+            yMin = Math.min(yMin, lo);
+            yMax = Math.max(yMax, hi);
+          });
+        });
+        const pad = Math.max(2, (yMax - yMin) * 0.05);
+        return {
+          min: clampZero ? Math.max(0, yMin - pad) : yMin - pad,
+          max: yMax + pad
+        };
+      }
+
+      const initialScaled = getScaledData();
+      const yBounds = getYBounds(initialScaled, projView === 'altitude');
+      const showLegend = satSeries.length > 1;
+
+      projectionChart = new Chart(ctx, {
+        type: 'line',
+        plugins: [orbitBandsPlugin, errorBarPlugin],
+        data: {
+          labels,
+          datasets: satSeries.map((s, i) => ({
+            label: s.name,
+            data: initialScaled[i],
+            borderColor: s.color,
+            backgroundColor: s.color + '20',
+            borderWidth: 2,
+            fill: false,
+            tension: 0.1,
+            pointRadius: 3
+          }))
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              display: showLegend,
+              labels: { color: '#8b949e', useBorderRadius: true, borderRadius: 4 }
+            },
+            orbitBands: projView === 'altitude' ? ORBIT_BANDS : []
+          },
+          scales: {
+            x: {
+              type: 'category',
+              title: { display: true, text: 'Time', color: '#8b949e' },
+              grid: { color: '#30363d' },
+              ticks: { color: '#8b949e', maxRotation: 45 }
+            },
+            y: {
+              min: yBounds.min,
+              max: yBounds.max,
+              title: { display: true, text: viewLabels[projView], color: '#8b949e' },
+              grid: { color: '#30363d' },
+              ticks: { color: '#8b949e' }
+            }
+          }
+        }
+      });
+
+      const scaleEl = document.getElementById('projErrorScale');
+      const scaleValEl = document.getElementById('projErrorScaleValue');
+      const viewEl = document.getElementById('projView');
+      function updateProjectionChart() {
+        const newScaled = getScaledData();
+        satSeries.forEach((s, i) => {
+          projectionChart.data.datasets[i].data = newScaled[i];
+          projectionChart.data.datasets[i].label = s.name;
+        });
+        let yMin, yMax;
+        if (projShowAllOrbits && projView === 'altitude') {
+          yMin = 0;
+          yMax = 100000;
+        } else {
+          const bounds = getYBounds(newScaled, projView === 'altitude' || projYFromZero);
+          yMin = projYFromZero ? 0 : bounds.min;
+          yMax = bounds.max;
+        }
+        projectionChart.options.scales.y.min = yMin;
+        projectionChart.options.scales.y.max = yMax;
+        projectionChart.options.scales.y.title.text = viewLabels[projView];
+        projectionChart.options.plugins.orbitBands = projView === 'altitude' ? ORBIT_BANDS : [];
+        projectionChart.update('none');
+      }
+      if (scaleEl && scaleValEl) {
+        scaleEl.addEventListener('input', () => {
+          projErrorScale = parseInt(scaleEl.value, 10);
+          scaleValEl.textContent = projErrorScale + '×';
+          updateProjectionChart();
+        });
+      }
+      if (viewEl) {
+        viewEl.addEventListener('change', () => {
+          projView = viewEl.value;
+          updateProjectionChart();
+        });
+      }
+      const yFromZeroEl = document.getElementById('projYFromZero');
+      if (yFromZeroEl) {
+        yFromZeroEl.addEventListener('change', () => {
+          projYFromZero = yFromZeroEl.checked;
+          updateProjectionChart();
+        });
+      }
+      const showAllOrbitsEl = document.getElementById('projShowAllOrbits');
+      if (showAllOrbitsEl) {
+        showAllOrbitsEl.addEventListener('change', () => {
+          projShowAllOrbits = showAllOrbitsEl.checked;
+          updateProjectionChart();
+        });
+      }
+    }
+
+    async function fetchProjection(noradIds) {
+      if (!noradIds.length) {
+        setStatus('Select at least one satellite', 'error');
+        return;
+      }
+      setStatus('Running Monte Carlo projection…', 'loading');
+      projectBtn.disabled = true;
+      try {
+        const idsParam = noradIds.join(',');
+        const r = await fetch(`${API_BASE}/api/project?norad_ids=${encodeURIComponent(idsParam)}`);
+        const text = await r.text();
+        let data;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          const status = r.status;
+          if (!r.ok) {
+            throw new Error(status === 404
+              ? 'API not found. Run: python examples/serve_classification.py from repo root, then open http://127.0.0.1:8765 in your browser.'
+              : `Server error ${status}: ${text.slice(0, 80)}`);
+          }
+          throw new Error('Invalid response from server');
+        }
+        if (data.error) throw new Error(data.error);
+        renderProjection(data);
+        const nSats = data.satellites?.length || 0;
+        const nPts = data.satellites?.[0]?.summary_ephemeris?.length || 0;
+        setStatus(`Projection loaded for ${nSats} satellite(s) (${nPts} points each)`, 'loaded');
+      } catch (e) {
+        setStatus('Projection failed: ' + e.message, 'error');
+        renderProjection(null);
+      } finally {
+        projectBtn.disabled = false;
+      }
+    }
+
+    projectBtn.addEventListener('click', () => {
+      const noradIds = getSelectedNoradIds();
+      if (noradIds.length) fetchProjection(noradIds);
+      else setStatus('Select at least one satellite', 'error');
+    });
+  </script>
+</body>
+</html>

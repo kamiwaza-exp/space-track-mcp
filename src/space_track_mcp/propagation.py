@@ -10,25 +10,24 @@ def parse_tle_blocks(text: str) -> list[tuple[str, str, str]]:
     """Parse TLE (3LE or 2LE) into blocks of (line0_name, line1, line2)."""
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     blocks = []
-    # TLE lines are 69 chars; allow 68 in case trailing space is missing
     min_len = 68
+    # Scan for consecutive "1 "/"2 " pairs - works for both 2-line and 3-line formats.
+    # Space-Track GP returns 2-line (no name); 3-line has name before each pair.
     i = 0
-    while i + 3 <= len(lines):
-        line0, line1, line2 = lines[i], lines[i + 1], lines[i + 2]
-        if line1.startswith("1 ") and line2.startswith("2 ") and len(line1) >= min_len and len(line2) >= min_len:
+    while i + 2 <= len(lines):
+        line1, line2 = lines[i], lines[i + 1]
+        if (
+            line1.startswith("1 ")
+            and line2.startswith("2 ")
+            and len(line1) >= min_len
+            and len(line2) >= min_len
+        ):
+            # line0: name line if present (previous line when in 3-line format)
+            line0 = lines[i - 1] if i > 0 and not lines[i - 1].startswith("1 ") and not lines[i - 1].startswith("2 ") else ""
             blocks.append((line0, line1, line2))
-            i += 3
+            i += 2
         else:
             i += 1
-    if not blocks and len(lines) >= 2:
-        i = 0
-        while i + 2 <= len(lines):
-            line1, line2 = lines[i], lines[i + 1]
-            if line1.startswith("1 ") and line2.startswith("2 ") and len(line1) >= min_len and len(line2) >= min_len:
-                blocks.append(("", line1, line2))
-                i += 2
-            else:
-                i += 1
     return blocks
 
 

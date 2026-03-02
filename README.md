@@ -13,12 +13,22 @@ MCP server that wraps the [Space-Track.org](https://www.space-track.org/) REST A
 pip install -e .
 ```
 
+Or with [uv](https://github.com/astral-sh/uv):
+
+```bash
+uv pip install -e .
+```
+
 ## Configuration (environment)
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SPACE_TRACK_IDENTITY` | Yes | — | Space-Track username |
-| `SPACE_TRACK_PASSWORD` | Yes | — | Space-Track password |
+| `SPACE_TRACK_IDENTITY` | Yes* | — | Space-Track username |
+| `SPACE_TRACK_PASSWORD` | Yes* | — | Space-Track password |
+| `SPACETRACK_USER` | Yes* | — | Alias for identity (PRD) |
+| `SPACETRACK_PASS` | Yes* | — | Alias for password (PRD) |
+
+\* Use either `SPACE_TRACK_IDENTITY`/`SPACE_TRACK_PASSWORD` or `SPACETRACK_USER`/`SPACETRACK_PASS`.
 | `SPACE_TRACK_BASE_URL` | No | `https://www.space-track.org/` | API base URL |
 | `SPACE_TRACK_TIMEOUT_SECONDS` | No | `60` | Request timeout |
 | `SPACE_TRACK_USER_AGENT` | No | `space-track-mcp/1.0` | User-Agent header |
@@ -73,9 +83,51 @@ On limit exceeded the server returns a clear error with `retry_after_seconds`. U
 | `spacetrack_rate_limit_status` | Current limiter state (tokens remaining, next reset). |
 | **Orbit projection** | |
 | `orbit_propagate` | Deterministic propagation from TLE or state. Inputs: satellites[], end_time or duration_seconds, step_seconds, frames_out (ECI/ECEF/LLA), propagator (sgp4/numerical), numerical_model (gravity, drag). |
-| `orbit_propagate_monte_carlo` | N samples with state_sigma or state_covariance; returns mean + p50/p90/p95/p99 radius envelope per timestep. |
+| `orbit_propagate_monte_carlo` | N samples with state_sigma or state_covariance; returns mean + p50/p90/p95/p99 radius envelope per timestep. Input: satellites[] with TLE or state. |
+| `orbit_propagate_monte_carlo_by_norad` | **Simpler:** pass `norad_cat_ids` (e.g. [25544, 43013]); fetches TLEs, runs MC. Same options as orbit_propagate_monte_carlo. |
+| `orbit_propagate_monte_carlo_proximity` | MC for multiple satellites + pairwise distance statistics. Input: norad_cat_ids (≥2). Set `include_satellite_ephemeris=true` for full ephemeris (default: pairs only, smaller output). |
 | `spacetrack_project_positions` | One-call: fetch GP/TLE for NORAD ID(s), then propagate (or run MC if monte_carlo.enabled). |
 | `orbit_fit_state_from_points` | From 3+ state vectors, estimate state and optional 6×6 covariance (Phase 2). |
+| `eph_read` | Parse .eph (Special Perturbations) ephemeris file; header + state vectors. |
+| `eph_to_orbit_state` | Extract one state from .eph for `orbit_propagate`. |
+| `satellite_analyze` | **NORAD mission & activity inference:** fetches TLE history, derives orbit regime, maneuvers, SSO/GEO behavior, revisit, optional proximity, mission scoring, and grounded summary. |
+| **TLE Analysis** | |
+| `tle_history` | Normalized historical TLE data for a NORAD ID. |
+| `tle_quality` | Catalog quality: epoch gaps, fit stability, element noise, update cadence. |
+| `tle_residuals` | Element change residuals; distinguish maneuvers from catalog noise. |
+| `tle_credibility` | **PRD v2:** TLE credibility (tracking_quality, interpretation_reliability). |
+| **Maneuver** | |
+| `maneuver_detect` | Detect candidate maneuvers from orbital element changes. |
+| `maneuver_classify` | Classify maneuver type from Δn, Δa, Δi, Δe. |
+| **RPO / Proximity** | |
+| `rpo_scan` | Search for nearby objects in similar orbital regime. |
+| `rpo_timeline` | Pairwise distance over time for two objects. |
+| `rpo_assessment` | Hypotheses for close approach (coincidence, constellation, inspection, rendezvous). |
+| **Orbit Behavior** | |
+| `orbit_regime` | Classify regime: VLEO/LEO/MEO/GEO/HEO+SSO. |
+| `orbit_revisit` | Repeat cycle, coverage band, ROI pass frequency. |
+| `orbit_geo_behavior` | GEO longitude, drift rate, stationkeeping box. |
+| **Geographic** | |
+| `geo_groundtrack` | Ground track path (lat/lon over time). |
+| `geo_overflight` | Passes over a geographic region. |
+| `geo_localtime` | Local solar time (LTAN) for SSO. |
+| **Catalog / Relationship** | |
+| `catalog_neighbors` | Objects with similar orbital parameters. |
+| `catalog_cluster_tool` | Cluster satellites into planes. |
+| `catalog_family_tool` | Possible fragmentation family. |
+| `constellation_detect` | DBSCAN on RAAN; detect constellation membership. |
+| **Event Investigation** | |
+| `event_breakup_suspect_tool` | Detect likely fragmentation events. |
+| `event_decay_analysis_tool` | Atmospheric drag decay, reentry trend. |
+| `event_track_gap_tool` | Explain tracking disappearance. |
+| **Case Management** | |
+| `case_create` | Create investigation case. |
+| `case_list` | List all cases. |
+| `case_add_object` | Add satellite to case. |
+| `case_add_note` | Add analyst/agent note. |
+| `case_hypothesis` | Add hypothesis and expected observables. |
+| `case_timeline` | Merged timeline (TLE, maneuvers, notes). |
+| `case_export` | Export report (markdown or JSON). |
 
 ## Example (GP TLE for ISS)
 
@@ -145,7 +197,7 @@ These conventions are exposed in `metadata` for both deterministic (`orbit_propa
 **Defaults (when you only pass `norad_cat_id`):**
 
 - Propagation horizon: 6 hours (~19 points, 20-minute step).
-- Frames: `frames_out = ["ECI", "LLA"]`.
+- Frames: `frames_out = ["ECI", "ECEF", "LLA"]` (ECEF added when LLA requested).
 - **Monte Carlo enabled by default**:
   - `samples = 200`
   - `uncertainty = { state_sigma: { pos_km: [0.2, 0.2, 0.2], vel_km_s: [0.0002, 0.0002, 0.0002] } }`
@@ -188,6 +240,14 @@ To make error bars visually meaningful, the Monte Carlo engine also decomposes d
 - `pos_cov_rtn_km2`:
   - 3×3 covariance matrix of RTN position offsets in km².
 
+## Examples
+
+| Example | Description |
+|---------|-------------|
+| `examples/satellite-classification-viz.html` | SDA dashboard: NORAD dropdown, Analyze, Monte Carlo Projection. Run `python examples/serve_classification.py`, open http://127.0.0.1:8765 |
+| `examples/tri-sat-distances-heatmap.html` | Distance time series chart for multi-satellite Monte Carlo proximity. Load JSON from `orbit_propagate_monte_carlo_proximity`. |
+| `examples/readme_eph.md` | .eph file format and MCP tools `eph_read`, `eph_to_orbit_state`. |
+| `examples/generate_eph.py` | Generate synthetic .eph files for testing. |
 
 ## License
 

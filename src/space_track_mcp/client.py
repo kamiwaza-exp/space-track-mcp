@@ -89,7 +89,9 @@ def build_query_path(
             continue
         if value is None:
             continue
-        encoded = quote(_stringify_predicate_value(value), safe="")
+        # Space-Track expects comma-delimited lists (e.g. norad_cat_id/25544,48274,25544)
+        # Do not encode commas - server may not parse %2C correctly
+        encoded = quote(_stringify_predicate_value(value), safe=",")
         path += f"/{key}/{encoded}"
 
     if format is not None:
